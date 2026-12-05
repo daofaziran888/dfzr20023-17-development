@@ -38,12 +38,25 @@ class Store:
             token = self.active.set((db, module, records))
             try:
                 yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+                self.write(db, module, records)
             finally:
                 self.active.reset(token)
+
+    @contextmanager
+    def transaction(self):
+        """跨模块原子写事务：业务服务在同一个连接里读取并保存多个模块记录。
+
+        与 ``edit`` 一样使用 ``BEGIN IMMEDIATE`` 串行化写者，
+        改约与纸单回填同时到达时，后到的事务只能看到先提交的结果。
+        """
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
 
     @staticmethod
     def read(db, module):
@@ -51,6 +64,15 @@ class Store:
             "SELECT records FROM modules WHERE name=?", (module,)
         ).fetchone()
         return json.loads(row[0]) if row else []
+
+    @staticmethod
+    def write(db, module, records):
+        """写入模块记录；模块尚未在种子表中注册时用 UPSERT 建表行。"""
+        db.execute(
+            "INSERT INTO modules (name, records) VALUES (?, ?) "
+            "ON CONFLICT(name) DO UPDATE SET records = excluded.records",
+            (module, json.dumps(records, ensure_ascii=False)),
+        )
 
     def module_names(self):
         return sorted(SEED_ROWS)

@@ -11,14 +11,17 @@
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端
 │   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
+│   ├── src/views/SignOffView.vue        收购签认清单/码头凭据工作台
 │   ├── src/data/modules.ts              18个业务模块配置
-│   ├── src/api/              统一请求封装
+│   ├── src/api/              统一请求封装（含 signoff.ts）
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/signoff.py   收购签认清单导出/回填/改约/对账接口
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
+│   ├── app/services/signoff.py  签认凭据、幂等回填、改约与对账领域服务
 │   ├── app/services/base.py     共享服务骨架
-│   └── app/store.py          内存数据仓库与示例数据
+│   └── app/store.py          SQLite 持久化数据仓库与示例数据
 ├── .gitignore
 └── docker-compose.yml
 ```
@@ -70,6 +73,36 @@ npm run dev
 | 亲本管理 | `parent_fish` | 亲本档案 | 亲本编号、品种、来源 |
 | 成本核算 | `cost_calc` | 成本科目 | 科目名称、费用类型、金额 |
 | 合规检查 | `audit_check` | 检查记录 | 检查日期、检查部门、检查内容 |
+
+## 收购签认链路（按出塘批次导出码头签收凭据）
+
+收获批次的通用导出只是数据清单；现场签收另走一条“导出凭据 → 码头签纸单 → 回办公室回填 → 合同核销”的链路，
+由 `app/services/signoff.py` 与 `app/routers/signoff.py` 实现，前端入口为侧边栏「收购签认」(`/signoff`)。
+
+- **导出签认清单**：按 `harvest_id`（收获批次）或批次编号（如 `H6`）+ `收购商` + `委托重量kg` 生成
+  可回填的 CSV 凭据，每行带稳定的**导出行号/行代码**（如 `H6-1`）、收购商、批次、这次委托重量，
+  并快照收获原表的**约定规格**。带 `paper_no`（纸单编号，如 `H6`）重复导出或下载副本只取回同一张凭据，
+  不新增委托、不释放重量。
+  - `GET /api/signoff/export?paper_no=H6&batch=H6&buyer=...&weight=1200`（下载 CSV，`format=json` 返回凭据）
+  - `POST /api/signoff/sheets`、`POST /api/harvest/{harvest_id}/sign-sheet`
+  - `GET /api/signoff/sheets`、`GET /api/signoff/sheets/{id}`、`GET /api/signoff/sheets/{id}/export`（副本）
+- **回单回填（幂等）**：`POST /api/signoff/backfill`，按 `paper_no` + `lines[{line_no|line_code, actual_weight_kg, signer}]`
+  登记实装。同一纸单/同一导出行的重复回填（含响应中断重试、并发重复提交）只产生一次台账签收与合同核销，
+  首次签认时间与原表约定规格保持不变；回填自动写入 `contract_signoff` 合同签收台账并更新销售合同
+  `已签收重量kg / 核销重量kg / 签收状态`。清单与收购商绑定，其他收购商回填返回 `BUYER_MISMATCH`。
+- **改约**：`POST /api/signoff/reassign`，把源行“尚未实装确认”的重量（`委托 − 已实装`）转到另一车/另一收购商的
+  新凭据（如 `H6-R1`）。已实际装车的重量锁定、不可回到可用余量；源行委托同步调减，转出的 200kg 由接收车辆
+  凭新行签认，两辆车不会各签一次。
+- **对账**：`GET /api/signoff/reconcile?batch=H6`（或 `paper_no` / `harvest_id`）返回实际可确认重量、
+  已委托/待签认/可用余量、台账明细，以及 `remaining_issues`（每条未决问题带 `负责人/owner`）与 `问题负责人`；
+  `GET /api/signoff/batches` 列出全部批次账目，`GET /api/signoff/ledger` 查询合同签收台账。
+- **合同正式签收**：回填即同步核销；也可由销售合同按导出行号显式办理：
+  `POST /api/sale_contract/{contract_id}/sign-off {"line_codes":["H6-1"]}`，
+  或统一动作 `POST /api/sale_contract/{id}/actions {"action":"码头签收核销"}`。
+
+所有写操作在单个 `BEGIN IMMEDIATE` 事务内跨 `sign_sheet / contract_signoff / signoff_issue / harvest /
+sale_contract` 原子提交，进程内另有串行锁；改约与回填同时到达时，后到事务只能看到先提交的结果，
+账目始终守恒（台账核销合计 ≤ 批次总量，同一幂等键只有一条签收）。
 
 ## 约定
 

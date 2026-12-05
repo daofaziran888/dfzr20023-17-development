@@ -22,6 +22,8 @@ from app.services.certificate import CertificateService
 from app.services.parent_fish import ParentFishService
 from app.services.cost_calc import CostCalcService
 from app.services.audit_check import AuditCheckService
+from app.services.signoff import SignOffService, signoff_service
+from app.services.contract_signoff import ContractSignoffService
 
 SERVICES: dict[str, BaseModuleService] = {
     "aquafarm": AquafarmService(),
@@ -44,6 +46,10 @@ SERVICES: dict[str, BaseModuleService] = {
     "parent_fish": ParentFishService(),
     "cost_calc": CostCalcService(),
     "audit_check": AuditCheckService(),
+    # 收购签认清单是跨收获批次/销售合同的专用领域，复用同一单例以共享进程锁。
+    "sign_sheet": signoff_service,
+    # 合同签收台账（回填同步写入），走统一资源查询/导出。
+    "contract_signoff": ContractSignoffService(),
 }
 
 

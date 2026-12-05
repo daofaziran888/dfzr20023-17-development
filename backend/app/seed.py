@@ -659,4 +659,9 @@ SEED_ROWS: dict[str, list[dict[str, Any]]] = {
             "整改通知": "无", "整改期限": "—", "责任人": "陈海生"
         },
     ],
+    # 收购签认链路：签认清单（码头签收凭据/纸单）、合同签收台账与剩余问题单，
+    # 运行期由 signoff 领域服务写入，初始为空。
+    "sign_sheet": [],
+    "contract_signoff": [],
+    "signoff_issue": [],
 }
